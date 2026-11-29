@@ -90,6 +90,43 @@ var errUnusedVariable = fmt.Errorf("unused variable")
 var errMissingPart = fmt.Errorf("missing part")
 var errInvalidPart = fmt.Errorf("invalid part")
 
+// validateRequest checks that every variable referenced by the request is
+// enumerated, that no enumerated variable is unused, that every variable list
+// is non-empty, and that PARC are all present.
+func validateRequest(request Request) error {
+	var found mapset.MapSet[types.String]
+	findVariables(&found, request.Principal)
+	findVariables(&found, request.Action)
+	findVariables(&found, request.Resource)
+	findVariables(&found, request.Context)
+	for key := range found.All() {
+		if _, ok := request.Variables[key]; !ok {
+			return fmt.Errorf("%w: %v", errUnboundVariable, key)
+		}
+	}
+	for k := range request.Variables {
+		if !found.Contains(k) {
+			return fmt.Errorf("%w: %v", errUnusedVariable, k)
+		}
+	}
+	for _, vs := range request.Variables {
+		if len(vs) == 0 {
+			return nil
+		}
+	}
+	switch {
+	case request.Principal == nil:
+		return fmt.Errorf("%w: principal", errMissingPart)
+	case request.Action == nil:
+		return fmt.Errorf("%w: action", errMissingPart)
+	case request.Resource == nil:
+		return fmt.Errorf("%w: resource", errMissingPart)
+	case request.Context == nil:
+		return fmt.Errorf("%w: context", errMissingPart)
+	}
+	return nil
+}
+
 // Authorize will run a batch of authorization evaluations.
 //
 // All the request parts (PARC) must be specified, but you can
@@ -113,41 +150,14 @@ var errInvalidPart = fmt.Errorf("invalid part")
 // The result passed to the callback must be used / cloned immediately and not modified.
 func Authorize(ctx context.Context, policies cedar.PolicyIterator, entities types.EntityGetter, request Request, cb Callback) error {
 	be := &batchEvaler{}
-	var found mapset.MapSet[types.String]
-	findVariables(&found, request.Principal)
-	findVariables(&found, request.Action)
-	findVariables(&found, request.Resource)
-	findVariables(&found, request.Context)
-	for key := range found.All() {
-		if _, ok := request.Variables[key]; !ok {
-			return fmt.Errorf("%w: %v", errUnboundVariable, key)
-		}
-	}
-	for k := range request.Variables {
-		if !found.Contains(k) {
-			return fmt.Errorf("%w: %v", errUnusedVariable, k)
-		}
-	}
-	for _, vs := range request.Variables {
-		if len(vs) == 0 {
-			return nil
-		}
+	if err := validateRequest(request); err != nil {
+		return err
 	}
 	be.policies = map[types.PolicyID]*ast.Policy{}
 	for k, p := range policies.All() {
 		be.policies[k] = (*ast.Policy)(p.AST())
 	}
 	be.callback = cb
-	switch {
-	case request.Principal == nil:
-		return fmt.Errorf("%w: principal", errMissingPart)
-	case request.Action == nil:
-		return fmt.Errorf("%w: action", errMissingPart)
-	case request.Resource == nil:
-		return fmt.Errorf("%w: resource", errMissingPart)
-	case request.Context == nil:
-		return fmt.Errorf("%w: context", errMissingPart)
-	}
 	if entities == nil {
 		var zero types.EntityMap
 		entities = zero
