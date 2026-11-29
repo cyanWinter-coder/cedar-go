@@ -295,7 +295,7 @@ func partial(env Env, n ast.IsNode) (ast.IsNode, error) {
 				for i, a := range values {
 					args[i] = newLiteralEval(a)
 				}
-				return newExtensionEval(v.Name, args)
+				return newExtensionEval(v.Name, args, nil)
 			},
 			func(nodes []ast.IsNode) ast.IsNode {
 				return ast.NodeTypeExtensionCall{Name: v.Name, Args: nodes}

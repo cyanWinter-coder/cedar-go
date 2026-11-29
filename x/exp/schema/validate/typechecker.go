@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/cedar-policy/cedar-go/internal/extensions"
 	"github.com/cedar-policy/cedar-go/internal/parser"
 	"github.com/cedar-policy/cedar-go/internal/rust"
 	"github.com/cedar-policy/cedar-go/types"
@@ -1206,7 +1207,47 @@ func (v *Validator) typeOfSet(env *requestEnv, n ast.NodeTypeSet, caps capabilit
 }
 
 func (v *Validator) typeOfExtensionCall(env *requestEnv, n ast.NodeTypeExtensionCall, caps capabilitySet) (cedarType, capabilitySet, error) {
-	sig := extFuncTypes[n.Name]
+	snap := env.extSnap
+	if snap == nil {
+		snap = v.extSnap
+	}
+	if snap == nil {
+		snap = extensions.NewSnapshot(extensions.VersionUnversioned)
+	}
+
+	overloads := enabledExtFuncs(snap, n.Name)
+	if len(overloads) == 0 {
+		// No enabled overload: report a clear compatibility diagnostic
+		// instead of treating the call as an ordinary method with a zero
+		// signature. Still typecheck the args to collect nested errors.
+		var errs []error
+		for _, arg := range n.Args {
+			if _, _, err := v.typeOfExpr(env, arg, caps); err != nil {
+				collectErrors(&errs, err)
+			}
+		}
+		since, known := snap.Required(n.Name, len(n.Args))
+		if !known {
+			since, known = snap.RequiredAny(n.Name)
+		}
+		if known {
+			errs = append(errs, fmt.Errorf("extension function `%s` requires capability version %d, but only version %d is enabled", n.Name, since, snap.Version()))
+		} else {
+			errs = append(errs, fmt.Errorf("unknown extension function `%s`", n.Name))
+		}
+		return nil, caps, errors.Join(errs...)
+	}
+
+	// Use the overload matching the call's arity if there is one; otherwise
+	// fall back to the first enabled overload so the arity error below names
+	// the expected argument count.
+	sig := overloads[0]
+	for _, o := range overloads {
+		if len(o.argTypes) == len(n.Args) {
+			sig = o
+			break
+		}
+	}
 
 	var errs []error
 

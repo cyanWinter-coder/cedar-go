@@ -1,6 +1,12 @@
 package validate
 
-import "github.com/cedar-policy/cedar-go/types"
+import (
+	"fmt"
+	"strings"
+
+	"github.com/cedar-policy/cedar-go/internal/extensions"
+	"github.com/cedar-policy/cedar-go/types"
+)
 
 type extFuncSig struct {
 	isConstructor bool
@@ -8,36 +14,85 @@ type extFuncSig struct {
 	returnType    cedarType
 }
 
-var extFuncTypes = map[types.Path]extFuncSig{
+// extFuncTypes maps an extension function name to its registered overloads.
+// Which of these overloads a policy may use is decided by the validator's
+// capability snapshot, not by this table.
+var extFuncTypes = map[types.Path][]extFuncSig{}
+
+// registerExtFunc adds one overload of an extension function. Registering
+// the same overload (same name and argument types) twice is ambiguous, so it
+// panics instead of silently overwriting the previous registration.
+func registerExtFunc(name types.Path, sig extFuncSig) {
+	for _, existing := range extFuncTypes[name] {
+		if sameExtArgTypes(existing.argTypes, sig.argTypes) {
+			panic(fmt.Sprintf("duplicate registration of extension overload %s(%s)", name, extArgTypesString(sig.argTypes)))
+		}
+	}
+	extFuncTypes[name] = append(extFuncTypes[name], sig)
+}
+
+func sameExtArgTypes(a, b []cedarType) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if cedarTypeName(a[i]) != cedarTypeName(b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func extArgTypesString(ts []cedarType) string {
+	names := make([]string, len(ts))
+	for i, t := range ts {
+		names[i] = cedarTypeName(t)
+	}
+	return strings.Join(names, ", ")
+}
+
+// enabledExtFuncs returns the registered overloads of name that are enabled
+// in snap, in registration order.
+func enabledExtFuncs(snap *extensions.Snapshot, name types.Path) []extFuncSig {
+	var out []extFuncSig
+	for _, sig := range extFuncTypes[name] {
+		if _, ok := snap.Lookup(name, len(sig.argTypes)); ok {
+			out = append(out, sig)
+		}
+	}
+	return out
+}
+
+func init() {
 	// Constructors
-	"ip":       {isConstructor: true, argTypes: []cedarType{typeString{}}, returnType: typeExtension{"ipaddr"}},
-	"decimal":  {isConstructor: true, argTypes: []cedarType{typeString{}}, returnType: typeExtension{"decimal"}},
-	"datetime": {isConstructor: true, argTypes: []cedarType{typeString{}}, returnType: typeExtension{"datetime"}},
-	"duration": {isConstructor: true, argTypes: []cedarType{typeString{}}, returnType: typeExtension{"duration"}},
+	registerExtFunc("ip", extFuncSig{isConstructor: true, argTypes: []cedarType{typeString{}}, returnType: typeExtension{"ipaddr"}})
+	registerExtFunc("decimal", extFuncSig{isConstructor: true, argTypes: []cedarType{typeString{}}, returnType: typeExtension{"decimal"}})
+	registerExtFunc("datetime", extFuncSig{isConstructor: true, argTypes: []cedarType{typeString{}}, returnType: typeExtension{"datetime"}})
+	registerExtFunc("duration", extFuncSig{isConstructor: true, argTypes: []cedarType{typeString{}}, returnType: typeExtension{"duration"}})
 
 	// Decimal methods
-	"lessThan":           {argTypes: []cedarType{typeExtension{"decimal"}, typeExtension{"decimal"}}, returnType: typeBool{}},
-	"lessThanOrEqual":    {argTypes: []cedarType{typeExtension{"decimal"}, typeExtension{"decimal"}}, returnType: typeBool{}},
-	"greaterThan":        {argTypes: []cedarType{typeExtension{"decimal"}, typeExtension{"decimal"}}, returnType: typeBool{}},
-	"greaterThanOrEqual": {argTypes: []cedarType{typeExtension{"decimal"}, typeExtension{"decimal"}}, returnType: typeBool{}},
+	registerExtFunc("lessThan", extFuncSig{argTypes: []cedarType{typeExtension{"decimal"}, typeExtension{"decimal"}}, returnType: typeBool{}})
+	registerExtFunc("lessThanOrEqual", extFuncSig{argTypes: []cedarType{typeExtension{"decimal"}, typeExtension{"decimal"}}, returnType: typeBool{}})
+	registerExtFunc("greaterThan", extFuncSig{argTypes: []cedarType{typeExtension{"decimal"}, typeExtension{"decimal"}}, returnType: typeBool{}})
+	registerExtFunc("greaterThanOrEqual", extFuncSig{argTypes: []cedarType{typeExtension{"decimal"}, typeExtension{"decimal"}}, returnType: typeBool{}})
 
 	// IPAddr methods
-	"isIpv4":      {argTypes: []cedarType{typeExtension{"ipaddr"}}, returnType: typeBool{}},
-	"isIpv6":      {argTypes: []cedarType{typeExtension{"ipaddr"}}, returnType: typeBool{}},
-	"isLoopback":  {argTypes: []cedarType{typeExtension{"ipaddr"}}, returnType: typeBool{}},
-	"isMulticast": {argTypes: []cedarType{typeExtension{"ipaddr"}}, returnType: typeBool{}},
-	"isInRange":   {argTypes: []cedarType{typeExtension{"ipaddr"}, typeExtension{"ipaddr"}}, returnType: typeBool{}},
+	registerExtFunc("isIpv4", extFuncSig{argTypes: []cedarType{typeExtension{"ipaddr"}}, returnType: typeBool{}})
+	registerExtFunc("isIpv6", extFuncSig{argTypes: []cedarType{typeExtension{"ipaddr"}}, returnType: typeBool{}})
+	registerExtFunc("isLoopback", extFuncSig{argTypes: []cedarType{typeExtension{"ipaddr"}}, returnType: typeBool{}})
+	registerExtFunc("isMulticast", extFuncSig{argTypes: []cedarType{typeExtension{"ipaddr"}}, returnType: typeBool{}})
+	registerExtFunc("isInRange", extFuncSig{argTypes: []cedarType{typeExtension{"ipaddr"}, typeExtension{"ipaddr"}}, returnType: typeBool{}})
 
 	// Datetime methods
-	"toDate":        {argTypes: []cedarType{typeExtension{"datetime"}}, returnType: typeExtension{"datetime"}},
-	"toTime":        {argTypes: []cedarType{typeExtension{"datetime"}}, returnType: typeExtension{"duration"}},
-	"offset":        {argTypes: []cedarType{typeExtension{"datetime"}, typeExtension{"duration"}}, returnType: typeExtension{"datetime"}},
-	"durationSince": {argTypes: []cedarType{typeExtension{"datetime"}, typeExtension{"datetime"}}, returnType: typeExtension{"duration"}},
+	registerExtFunc("toDate", extFuncSig{argTypes: []cedarType{typeExtension{"datetime"}}, returnType: typeExtension{"datetime"}})
+	registerExtFunc("toTime", extFuncSig{argTypes: []cedarType{typeExtension{"datetime"}}, returnType: typeExtension{"duration"}})
+	registerExtFunc("offset", extFuncSig{argTypes: []cedarType{typeExtension{"datetime"}, typeExtension{"duration"}}, returnType: typeExtension{"datetime"}})
+	registerExtFunc("durationSince", extFuncSig{argTypes: []cedarType{typeExtension{"datetime"}, typeExtension{"datetime"}}, returnType: typeExtension{"duration"}})
 
 	// Duration methods
-	"toDays":         {argTypes: []cedarType{typeExtension{"duration"}}, returnType: typeLong{}},
-	"toHours":        {argTypes: []cedarType{typeExtension{"duration"}}, returnType: typeLong{}},
-	"toMinutes":      {argTypes: []cedarType{typeExtension{"duration"}}, returnType: typeLong{}},
-	"toSeconds":      {argTypes: []cedarType{typeExtension{"duration"}}, returnType: typeLong{}},
-	"toMilliseconds": {argTypes: []cedarType{typeExtension{"duration"}}, returnType: typeLong{}},
+	registerExtFunc("toDays", extFuncSig{argTypes: []cedarType{typeExtension{"duration"}}, returnType: typeLong{}})
+	registerExtFunc("toHours", extFuncSig{argTypes: []cedarType{typeExtension{"duration"}}, returnType: typeLong{}})
+	registerExtFunc("toMinutes", extFuncSig{argTypes: []cedarType{typeExtension{"duration"}}, returnType: typeLong{}})
+	registerExtFunc("toSeconds", extFuncSig{argTypes: []cedarType{typeExtension{"duration"}}, returnType: typeLong{}})
+	registerExtFunc("toMilliseconds", extFuncSig{argTypes: []cedarType{typeExtension{"duration"}}, returnType: typeLong{}})
 }

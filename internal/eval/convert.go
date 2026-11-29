@@ -4,52 +4,68 @@ import (
 	"fmt"
 
 	"github.com/cedar-policy/cedar-go/internal/consts"
+	"github.com/cedar-policy/cedar-go/internal/extensions"
 	"github.com/cedar-policy/cedar-go/types"
 	"github.com/cedar-policy/cedar-go/x/exp/ast"
 )
 
+// ToEval compiles a policy node into an Evaler using the legacy,
+// unversioned view of the extension functions.
 func ToEval(n ast.IsNode) Evaler {
+	return toEval(n, nil)
+}
+
+// ToEvalWithExtensions is like ToEval, but extension function calls are
+// checked against snap: calls to overloads that are not enabled in snap
+// evaluate to a compatibility error instead of being resolved against the
+// global registry. Pass the same snapshot to schema validation and
+// evaluation so both use one capability snapshot.
+func ToEvalWithExtensions(n ast.IsNode, snap *extensions.Snapshot) Evaler {
+	return toEval(n, snap)
+}
+
+func toEval(n ast.IsNode, snap *extensions.Snapshot) Evaler {
 	switch v := n.(type) {
 	case ast.NodeTypeAccess:
-		return newAttributeAccessEval(ToEval(v.Arg), v.Value)
+		return newAttributeAccessEval(toEval(v.Arg, snap), v.Value)
 	case ast.NodeTypeHas:
-		return newHasEval(ToEval(v.Arg), v.Value)
+		return newHasEval(toEval(v.Arg, snap), v.Value)
 	case ast.NodeTypeGetTag:
-		return newGetTagEval(ToEval(v.Left), ToEval(v.Right))
+		return newGetTagEval(toEval(v.Left, snap), toEval(v.Right, snap))
 	case ast.NodeTypeHasTag:
-		return newHasTagEval(ToEval(v.Left), ToEval(v.Right))
+		return newHasTagEval(toEval(v.Left, snap), toEval(v.Right, snap))
 	case ast.NodeTypeLike:
-		return newLikeEval(ToEval(v.Arg), v.Value)
+		return newLikeEval(toEval(v.Arg, snap), v.Value)
 	case ast.NodeTypeIfThenElse:
-		return newIfThenElseEval(ToEval(v.If), ToEval(v.Then), ToEval(v.Else))
+		return newIfThenElseEval(toEval(v.If, snap), toEval(v.Then, snap), toEval(v.Else, snap))
 	case ast.NodeTypeIs:
-		return newIsEval(ToEval(v.Left), v.EntityType)
+		return newIsEval(toEval(v.Left, snap), v.EntityType)
 	case ast.NodeTypeIsIn:
-		return newIsInEval(ToEval(v.Left), v.EntityType, ToEval(v.Entity))
+		return newIsInEval(toEval(v.Left, snap), v.EntityType, toEval(v.Entity, snap))
 	case ast.NodeTypeExtensionCall:
 		args := make([]Evaler, len(v.Args))
 		for i, a := range v.Args {
-			args[i] = ToEval(a)
+			args[i] = toEval(a, snap)
 		}
-		return newExtensionEval(v.Name, args)
+		return newExtensionEval(v.Name, args, snap)
 	case ast.NodeValue:
 		return newLiteralEval(v.Value)
 	case ast.NodeTypeRecord:
 		m := make(map[types.String]Evaler, len(v.Elements))
 		for _, e := range v.Elements {
-			m[e.Key] = ToEval(e.Value)
+			m[e.Key] = toEval(e.Value, snap)
 		}
 		return newRecordLiteralEval(m)
 	case ast.NodeTypeSet:
 		s := make([]Evaler, len(v.Elements))
 		for i, e := range v.Elements {
-			s[i] = ToEval(e)
+			s[i] = toEval(e, snap)
 		}
 		return newSetLiteralEval(s)
 	case ast.NodeTypeNegate:
-		return newNegateEval(ToEval(v.Arg))
+		return newNegateEval(toEval(v.Arg, snap))
 	case ast.NodeTypeNot:
-		return newNotEval(ToEval(v.Arg))
+		return newNotEval(toEval(v.Arg, snap))
 	case ast.NodeTypeVariable:
 		switch v.Name {
 		case consts.Principal, consts.Action, consts.Resource, consts.Context:
@@ -58,37 +74,37 @@ func ToEval(n ast.IsNode) Evaler {
 			panic(fmt.Errorf("unknown variable: %v", v.Name))
 		}
 	case ast.NodeTypeIn:
-		return newInEval(ToEval(v.Left), ToEval(v.Right))
+		return newInEval(toEval(v.Left, snap), toEval(v.Right, snap))
 	case ast.NodeTypeAnd:
-		return newAndEval(ToEval(v.Left), ToEval(v.Right))
+		return newAndEval(toEval(v.Left, snap), toEval(v.Right, snap))
 	case ast.NodeTypeOr:
-		return newOrEval(ToEval(v.Left), ToEval(v.Right))
+		return newOrEval(toEval(v.Left, snap), toEval(v.Right, snap))
 	case ast.NodeTypeEquals:
-		return newEqualEval(ToEval(v.Left), ToEval(v.Right))
+		return newEqualEval(toEval(v.Left, snap), toEval(v.Right, snap))
 	case ast.NodeTypeNotEquals:
-		return newNotEqualEval(ToEval(v.Left), ToEval(v.Right))
+		return newNotEqualEval(toEval(v.Left, snap), toEval(v.Right, snap))
 	case ast.NodeTypeGreaterThan:
-		return newComparableValueGreaterThanEval(ToEval(v.Left), ToEval(v.Right))
+		return newComparableValueGreaterThanEval(toEval(v.Left, snap), toEval(v.Right, snap))
 	case ast.NodeTypeGreaterThanOrEqual:
-		return newComparableValueGreaterThanOrEqualEval(ToEval(v.Left), ToEval(v.Right))
+		return newComparableValueGreaterThanOrEqualEval(toEval(v.Left, snap), toEval(v.Right, snap))
 	case ast.NodeTypeLessThan:
-		return newComparableValueLessThanEval(ToEval(v.Left), ToEval(v.Right))
+		return newComparableValueLessThanEval(toEval(v.Left, snap), toEval(v.Right, snap))
 	case ast.NodeTypeLessThanOrEqual:
-		return newComparableValueLessThanOrEqualEval(ToEval(v.Left), ToEval(v.Right))
+		return newComparableValueLessThanOrEqualEval(toEval(v.Left, snap), toEval(v.Right, snap))
 	case ast.NodeTypeSub:
-		return newSubtractEval(ToEval(v.Left), ToEval(v.Right))
+		return newSubtractEval(toEval(v.Left, snap), toEval(v.Right, snap))
 	case ast.NodeTypeAdd:
-		return newAddEval(ToEval(v.Left), ToEval(v.Right))
+		return newAddEval(toEval(v.Left, snap), toEval(v.Right, snap))
 	case ast.NodeTypeMult:
-		return newMultiplyEval(ToEval(v.Left), ToEval(v.Right))
+		return newMultiplyEval(toEval(v.Left, snap), toEval(v.Right, snap))
 	case ast.NodeTypeContains:
-		return newContainsEval(ToEval(v.Left), ToEval(v.Right))
+		return newContainsEval(toEval(v.Left, snap), toEval(v.Right, snap))
 	case ast.NodeTypeContainsAll:
-		return newContainsAllEval(ToEval(v.Left), ToEval(v.Right))
+		return newContainsAllEval(toEval(v.Left, snap), toEval(v.Right, snap))
 	case ast.NodeTypeContainsAny:
-		return newContainsAnyEval(ToEval(v.Left), ToEval(v.Right))
+		return newContainsAnyEval(toEval(v.Left, snap), toEval(v.Right, snap))
 	case ast.NodeTypeIsEmpty:
-		return newIsEmptyEval(ToEval(v.Arg))
+		return newIsEmptyEval(toEval(v.Arg, snap))
 	default:
 		panic(fmt.Sprintf("unknown node type %T", v))
 	}

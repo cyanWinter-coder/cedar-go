@@ -288,17 +288,21 @@ func (a entityLUB) isDisjoint(b entityLUB) bool {
 
 // isSubtype returns true if a is a subtype of b.
 // Currently only called from extension function argument type checking,
-// which only uses typeString and typeExtension argument types.
+// which only uses typeString, typeLong, and typeExtension argument types.
 func (v *Validator) isSubtype(a, b cedarType) bool {
-	switch b.(type) {
+	switch bv := b.(type) {
 	case typeString:
 		_, ok := a.(typeString)
 		return ok
-	case typeNever, typeTrue, typeFalse, typeBool, typeLong, typeSet, typeRecord, typeEntity, typeExtension:
+	case typeLong:
+		_, ok := a.(typeLong)
+		return ok
+	case typeExtension:
+		av, ok := a.(typeExtension)
+		return ok && av.name == bv.name
+	case typeNever, typeTrue, typeFalse, typeBool, typeSet, typeRecord, typeEntity:
 	}
-	av, ok := a.(typeExtension)
-	bv := b.(typeExtension)
-	return ok && av.name == bv.name
+	return false
 }
 
 // leastUpperBound computes the LUB of two types.

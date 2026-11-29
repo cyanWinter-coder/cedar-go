@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/cedar-policy/cedar-go/internal/extensions"
 	"github.com/cedar-policy/cedar-go/types"
 	"github.com/cedar-policy/cedar-go/x/exp/schema/ast"
 )
@@ -16,6 +17,12 @@ type Schema struct {
 	Entities   map[types.EntityType]Entity
 	Enums      map[types.EntityType]Enum
 	Actions    map[types.EntityUID]Action
+
+	// ExtensionVersion is the extension capability version the schema was
+	// written against. The zero value (extensions.VersionUnversioned)
+	// declares no version and keeps the legacy semantics: every registered
+	// extension function is available.
+	ExtensionVersion extensions.Version
 }
 
 // Namespace represents a resolved namespace.

@@ -3,6 +3,7 @@ package eval
 
 import (
 	"github.com/cedar-policy/cedar-go/internal/eval"
+	"github.com/cedar-policy/cedar-go/internal/extensions"
 	"github.com/cedar-policy/cedar-go/types"
 	"github.com/cedar-policy/cedar-go/x/exp/ast"
 )
@@ -10,9 +11,23 @@ import (
 // Env is the environment for evaluating a policy.
 type Env = eval.Env
 
+// ExtensionSnapshot is an immutable view of the extension function overloads
+// enabled at one capability version.
+type ExtensionSnapshot = extensions.Snapshot
+
 // Eval evaluates a policy node in the given environment.
 func Eval(n ast.IsNode, env Env) (types.Value, error) {
 	evaler := eval.ToEval(n)
+	return evaler.Eval(env)
+}
+
+// EvalWithExtensions is like Eval, but extension function calls are checked
+// against snap: calls to overloads that snap does not enable evaluate to a
+// compatibility error. Pass the snapshot returned by
+// validate.Validator.ExtensionSnapshot so evaluation and validation use the
+// same capability snapshot.
+func EvalWithExtensions(n ast.IsNode, env Env, snap *ExtensionSnapshot) (types.Value, error) {
+	evaler := eval.ToEvalWithExtensions(n, snap)
 	return evaler.Eval(env)
 }
 

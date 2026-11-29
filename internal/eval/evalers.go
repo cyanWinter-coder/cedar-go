@@ -14,6 +14,7 @@ import (
 
 var errOverflow = fmt.Errorf("integer overflow")
 var errUnknownExtensionFunction = fmt.Errorf("function does not exist")
+var errExtensionVersion = fmt.Errorf("extension function is not supported at this capability version")
 var errArity = fmt.Errorf("wrong number of arguments provided to extension function")
 var errAttributeAccess = fmt.Errorf("does not have the attribute")
 var errTagAccess = fmt.Errorf("does not have the tag")
@@ -1206,10 +1207,22 @@ func (n *ipIsInRangeEval) Eval(env Env) (types.Value, error) {
 
 // extensionEval
 
-func newExtensionEval(name types.Path, args []Evaler) Evaler {
+func newExtensionEval(name types.Path, args []Evaler, snap *extensions.Snapshot) Evaler {
 	// error is not part of the cedar spec, so leaving it out of the list of extensions that can be parsed, etc
 	if name == partialErrorName && len(args) == 1 {
 		return newPartialErrorEval(args[0])
+	}
+
+	// When a capability snapshot is given, a registered overload it does not
+	// enable is a clear compatibility error rather than a resolution against
+	// whatever the global registry happens to contain. Anything else falls
+	// through to the legacy arity and unknown-function handling below.
+	if snap != nil {
+		if _, ok := snap.Lookup(name, len(args)); !ok {
+			if since, known := snap.Required(name, len(args)); known {
+				return newErrorEval(fmt.Errorf("%w: %s requires capability version %d, but only version %d is enabled", errExtensionVersion, name, since, snap.Version()))
+			}
+		}
 	}
 
 	if i, ok := extensions.ExtMap[name]; ok {

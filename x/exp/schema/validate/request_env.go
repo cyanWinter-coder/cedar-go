@@ -3,6 +3,7 @@ package validate
 import (
 	"slices"
 
+	"github.com/cedar-policy/cedar-go/internal/extensions"
 	"github.com/cedar-policy/cedar-go/types"
 )
 
@@ -12,6 +13,11 @@ type requestEnv struct {
 	actionUID     types.EntityUID
 	resourceType  types.EntityType
 	contextType   typeRecord
+
+	// extSnap is the validator's capability snapshot, captured when the
+	// environment is built so type checking and environment construction
+	// always agree on which extension functions are enabled.
+	extSnap *extensions.Snapshot
 }
 
 // generateRequestEnvs builds request environments from the schema for all action/principal/resource combos.
@@ -29,6 +35,7 @@ func (v *Validator) generateRequestEnvs() []requestEnv {
 					actionUID:     uid,
 					resourceType:  rt,
 					contextType:   ctx,
+					extSnap:       v.extSnap,
 				})
 			}
 		}
