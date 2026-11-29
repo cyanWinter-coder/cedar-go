@@ -15,6 +15,14 @@ type PolicyIterator interface {
 
 // Authorize uses the combination of the PolicySet and Entities to determine
 // if the given Request to determine Decision and Diagnostic.
+//
+// The policies are snapshotted once before evaluation, so concurrent
+// mutations of the backing store cannot interleave with the decision. This
+// legacy API preserves the original Cedar semantics: every policy is run to
+// completion (no cancellation, no short circuit), missing entities and other
+// evaluation errors are flattened into Diagnostic.Errors, and an erroring or
+// non-matching set resolves to [Deny]. New callers that need cancellation or
+// distinguishable terminal states should use [AuthorizeContext].
 func Authorize(policies PolicyIterator, entities types.EntityGetter, req Request) (Decision, Diagnostic) {
 	if entities == nil {
 		var zero types.EntityMap
@@ -35,7 +43,8 @@ func Authorize(policies PolicyIterator, entities types.EntityGetter, req Request
 	// - All policy should be run to collect errors
 	// - For permit, all permits must be run to collect annotations
 	// - For forbid, forbids must be run to collect annotations
-	for id, po := range policies.All() {
+	for _, sp := range snapshotPolicies(policies) {
+		id, po := sp.id, sp.policy
 		result, err := po.eval.Eval(env)
 		if err != nil {
 			diag.Errors = append(diag.Errors, DiagnosticError{PolicyID: id, Position: po.Position(), Message: err.Error()})

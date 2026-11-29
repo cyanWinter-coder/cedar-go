@@ -7,6 +7,7 @@ import (
 	"iter"
 	"maps"
 	"slices"
+	"sync"
 
 	"github.com/go-json-experiment/json"
 
@@ -24,8 +25,15 @@ func (p PolicyMap) All() iter.Seq2[PolicyID, *Policy] {
 }
 
 // PolicySet is a set of named policies against which a request can be authorized.
+//
+// A PolicySet is safe for concurrent use: Add and Remove may run while an
+// authorization is in flight. Each authorization observes a single fixed
+// snapshot taken before evaluation begins, so concurrent mutations never
+// produce a decision or diagnostic assembled from more than one version.
 type PolicySet struct {
-	// policies are stored internally so we can handle performance, concurrency bookkeeping however we want
+	// policies are stored internally so we can handle performance, concurrency bookkeeping however we want.
+	// All access goes through mu.
+	mu       sync.RWMutex
 	policies PolicyMap
 }
 
@@ -55,12 +63,16 @@ func NewPolicySetFromBytes(fileName string, document []byte) (*PolicySet, error)
 // Get returns the Policy with the given ID. If a policy with the given ID
 // does not exist, nil is returned.
 func (p *PolicySet) Get(policyID PolicyID) *Policy {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
 	return p.policies[policyID]
 }
 
 // Add inserts or updates a policy with the given ID. Returns true if a policy
 // with the given ID did not already exist in the set.
 func (p *PolicySet) Add(policyID PolicyID, policy *Policy) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	_, exists := p.policies[policyID]
 	p.policies[policyID] = policy
 	return !exists
@@ -69,21 +81,34 @@ func (p *PolicySet) Add(policyID PolicyID, policy *Policy) bool {
 // Remove removes a policy from the PolicySet. Returns true if a policy with
 // the given ID already existed in the set.
 func (p *PolicySet) Remove(policyID PolicyID) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	_, exists := p.policies[policyID]
 	delete(p.policies, policyID)
 	return exists
+}
+
+// snapshot returns a copy of the policies in the set as they exist at one
+// instant. Authorizations evaluate against the returned map, which is
+// unaffected by later Add or Remove calls.
+func (p *PolicySet) snapshot() PolicyMap {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return maps.Clone(p.policies)
 }
 
 // Map returns a new PolicyMap instance of the policies in the PolicySet.
 //
 // Deprecated: use the iterator returned by All() like so: maps.Collect(ps.All())
 func (p *PolicySet) Map() PolicyMap {
-	return maps.Clone(p.policies)
+	return p.snapshot()
 }
 
 // MarshalCedar emits a concatenated Cedar representation of a PolicySet. The policy names are stripped, but policies
 // are emitted in lexicographical order by ID.
 func (p *PolicySet) MarshalCedar() []byte {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
 	ids := make([]PolicyID, 0, len(p.policies))
 	for k := range p.policies {
 		ids = append(ids, k)
@@ -108,10 +133,12 @@ func (p *PolicySet) MarshalCedar() []byte {
 //
 // [Cedar documentation]: https://docs.cedarpolicy.com/policies/json-format.html
 func (p *PolicySet) MarshalJSON() ([]byte, error) {
+	p.mu.RLock()
 	staticPolicies := make(internaljson.PolicySet, len(p.policies))
 	for k, v := range p.policies {
 		staticPolicies[string(k)] = internaljson.Policy(*v.ast)
 	}
+	p.mu.RUnlock()
 	jsonPolicySet := internaljson.PolicySetJSON{StaticPolicies: &staticPolicies}
 	return json.Marshal(&jsonPolicySet)
 }
@@ -124,12 +151,13 @@ func (p *PolicySet) UnmarshalJSON(b []byte) error {
 	if err := json.Unmarshal(b, &jsonPolicySet); err != nil {
 		return err
 	}
-	*p = PolicySet{
-		policies: make(PolicyMap, len(*jsonPolicySet.StaticPolicies)),
-	}
+	newPolicies := make(PolicyMap, len(*jsonPolicySet.StaticPolicies))
 	for k, v := range *jsonPolicySet.StaticPolicies {
-		p.policies[PolicyID(k)] = newPolicy((*ast.Policy)(&v))
+		newPolicies[PolicyID(k)] = newPolicy((*ast.Policy)(&v))
 	}
+	p.mu.Lock()
+	p.policies = newPolicies
+	p.mu.Unlock()
 	return nil
 }
 
@@ -141,10 +169,14 @@ func (p *PolicySet) IsAuthorized(entities types.EntityGetter, req Request) (Deci
 	return Authorize(p, entities, req)
 }
 
-// All returns an iterator over the (PolicyID, *Policy) tuples in the PolicySet
+// All returns an iterator over the (PolicyID, *Policy) tuples in the PolicySet.
+//
+// The iterator runs against an immutable snapshot of the PolicySet, so policies
+// added or removed after iteration starts are not observed.
 func (p *PolicySet) All() iter.Seq2[PolicyID, *Policy] {
+	snapshot := p.snapshot()
 	return func(yield func(PolicyID, *Policy) bool) {
-		for k, v := range p.policies {
+		for k, v := range snapshot {
 			if !yield(k, v) {
 				break
 			}

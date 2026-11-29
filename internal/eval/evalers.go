@@ -17,8 +17,40 @@ var errUnknownExtensionFunction = fmt.Errorf("function does not exist")
 var errArity = fmt.Errorf("wrong number of arguments provided to extension function")
 var errAttributeAccess = fmt.Errorf("does not have the attribute")
 var errTagAccess = fmt.Errorf("does not have the tag")
-var errEntityNotExist = fmt.Errorf("does not exist")
 var errUnspecifiedEntity = fmt.Errorf("unspecified entity")
+
+// ErrEntityNotExist is the sentinel wrapped by an [EntityNotExistError] when a
+// policy expression refers to an entity that is absent from the supplied
+// entities.
+var ErrEntityNotExist = errors.New("does not exist")
+
+// An EntityNotExistError reports that an EntityUID referenced during policy
+// evaluation could not be resolved through Env.Entities. Its Error text is
+// unchanged from the plain sentinel used previously, while errors.Is and
+// errors.As let callers distinguish a missing entity from other evaluation
+// errors without parsing the message.
+type EntityNotExistError struct {
+	Entity types.EntityUID
+}
+
+func (e *EntityNotExistError) Error() string {
+	return "entity `" + e.Entity.String() + "` " + ErrEntityNotExist.Error()
+}
+
+// Is lets errors.Is(err, ErrEntityNotExist) succeed without exporting the
+// concrete error type through the package boundary.
+func (e *EntityNotExistError) Is(target error) bool {
+	return target == ErrEntityNotExist
+}
+
+// AsEntityNotExistError extracts an [EntityNotExistError] from err, if present.
+func AsEntityNotExistError(err error) (*EntityNotExistError, bool) {
+	var target *EntityNotExistError
+	if errors.As(err, &target) {
+		return target, true
+	}
+	return nil, false
+}
 
 func zeroValue() types.Value {
 	return nil
@@ -770,7 +802,7 @@ func (n *attributeAccessEval) Eval(env Env) (types.Value, error) {
 		}
 		rec, ok := env.Entities.Get(vv)
 		if !ok {
-			return zeroValue(), fmt.Errorf("entity `%v` %w", vv.String(), errEntityNotExist)
+			return zeroValue(), &EntityNotExistError{Entity: vv}
 		}
 		val, ok := rec.Attributes.Get(n.attribute)
 		if !ok {
@@ -845,7 +877,7 @@ func (n *getTagEval) Eval(env Env) (types.Value, error) {
 
 	e, ok := env.Entities.Get(eid)
 	if !ok {
-		return zeroValue(), fmt.Errorf("entity `%v` %w", eid.String(), errEntityNotExist)
+		return zeroValue(), &EntityNotExistError{Entity: eid}
 	}
 
 	val, ok := e.Tags.Get(t)

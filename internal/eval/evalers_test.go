@@ -1411,7 +1411,7 @@ func TestAttributeAccessNode(t *testing.T) {
 			newLiteralEval(types.NewEntityUID("unknownType", "unknownID")),
 			"unknownAttr",
 			zeroValue(),
-			errEntityNotExist},
+			ErrEntityNotExist},
 		{"UnspecifiedEntity",
 			newLiteralEval(types.NewEntityUID("", "")),
 			"knownAttr",
@@ -1436,6 +1436,22 @@ func TestAttributeAccessNode(t *testing.T) {
 			AssertValue(t, v, tt.result)
 		})
 	}
+}
+
+func TestEntityNotExistError(t *testing.T) {
+	t.Parallel()
+	uid := types.NewEntityUID("ghost", "id")
+	err := &EntityNotExistError{Entity: uid}
+
+	testutil.ErrorIs(t, err, ErrEntityNotExist)
+	testutil.Equals(t, err.Error(), "entity `"+uid.String()+"` does not exist")
+
+	got, ok := AsEntityNotExistError(err)
+	testutil.Equals(t, ok, true)
+	testutil.Equals(t, got.Entity, uid)
+
+	_, ok = AsEntityNotExistError(errTest)
+	testutil.Equals(t, ok, false)
 }
 
 func TestHasNode(t *testing.T) {
@@ -1551,7 +1567,7 @@ func TestGetTagNode(t *testing.T) {
 			newLiteralEval(types.NewEntityUID("unknownType", unknownID)),
 			newLiteralEval(knownTag),
 			zeroValue(),
-			errEntityNotExist},
+			ErrEntityNotExist},
 		{"ZeroEntity",
 			newLiteralEval(types.NewEntityUID("", "")),
 			newLiteralEval(knownTag),
