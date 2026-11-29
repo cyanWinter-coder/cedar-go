@@ -32,6 +32,22 @@ type Token struct {
 	Type TokenType
 	Pos  Position
 	Text string
+	// HasError reports whether a scan error (such as an invalid escape
+	// sequence or an unterminated literal) was encountered while scanning
+	// this token.
+	HasError bool
+}
+
+// An Error describes a problem encountered while scanning the input. Pos is
+// the position at which the problem was detected, which may be in the middle
+// of a token (for example, at an invalid escape sequence within a string).
+type Error struct {
+	Pos Position
+	Msg string
+}
+
+func (e Error) Error() string {
+	return fmt.Sprintf("%v: %v", e.Pos, e.Msg)
 }
 
 func (t Token) IsEOF() bool {
@@ -72,17 +88,38 @@ func Tokenize(src []byte) ([]Token, error) {
 }
 
 func TokenizeReader(r io.Reader) ([]Token, error) {
+	tokens, errs := tokenize(r)
+	if len(errs) > 0 {
+		return nil, errs[0]
+	}
+	return tokens, nil
+}
+
+// TokenizeAll tokenizes the entire input, recovering from scan errors rather
+// than stopping at the first one. It returns all tokens, including a
+// terminating TokenEOF token, along with every error encountered, in source
+// order. A token that was being scanned when an error occurred is returned
+// with HasError set.
+func TokenizeAll(src []byte) ([]Token, []Error) {
+	return TokenizeAllReader(bytes.NewBuffer(src))
+}
+
+// TokenizeAllReader is TokenizeAll for an io.Reader.
+func TokenizeAllReader(r io.Reader) ([]Token, []Error) {
+	return tokenize(r)
+}
+
+func tokenize(r io.Reader) ([]Token, []Error) {
 	var res []Token
 	var s scanner
 	s.Init(r)
-	for tok := s.nextToken(); s.err == nil && tok.Type != TokenEOF; tok = s.nextToken() {
+	for {
+		tok := s.nextToken()
 		res = append(res, tok)
+		if tok.Type == TokenEOF {
+			return res, s.errs
+		}
 	}
-	if s.err != nil {
-		return nil, s.err
-	}
-	res = append(res, Token{Type: TokenEOF, Pos: s.position})
-	return res, nil
 }
 
 type Position struct {
@@ -130,8 +167,8 @@ type scanner struct {
 	// One character look-ahead
 	ch rune // character before current srcPos
 
-	// Last error encountered by nextToken.
-	err error
+	// Errors encountered by nextToken, in source order.
+	errs []Error
 
 	// Start position of most recently scanned token; set by nextToken.
 	// Calling Init or Next invalidates the position (Line == 0).
@@ -256,9 +293,26 @@ func (s *scanner) next() rune {
 	return ch
 }
 
+// pos returns the position of the character most recently read, which is
+// where an error is reported when one is detected in the middle of a token.
+func (s *scanner) pos() Position {
+	var pos Position
+	pos.Offset = s.srcBufOffset + s.srcPos - s.lastCharLen
+	if s.column > 0 {
+		// common case: last character was not a '\n'
+		pos.Line = s.line
+		pos.Column = s.column
+	} else {
+		// last character was a '\n'
+		pos.Line = s.line - 1
+		pos.Column = s.lastLineLen
+	}
+	return pos
+}
+
 func (s *scanner) error(msg string) {
 	s.tokEnd = s.srcPos - s.lastCharLen // make sure token text is terminated
-	s.err = fmt.Errorf("%v: %v", s.position, msg)
+	s.errs = append(s.errs, Error{Pos: s.pos(), Msg: msg})
 }
 
 func (s *scanner) scanIdentifier() rune {
@@ -428,6 +482,10 @@ func (s *scanner) nextToken() Token {
 	s.tokPos = -1
 	s.position.Line = 0
 
+	// remember how many errors were seen before this token so that the
+	// token can be flagged if scanning it produced a new one
+	errCount := len(s.errs)
+
 redo:
 	// skip white space
 	for isWhitespace(ch) {
@@ -491,9 +549,10 @@ redo:
 	}
 
 	return Token{
-		Type: tt,
-		Pos:  s.position,
-		Text: text,
+		Type:     tt,
+		Pos:      s.position,
+		Text:     text,
+		HasError: len(s.errs) > errCount,
 	}
 }
 

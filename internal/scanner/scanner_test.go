@@ -115,27 +115,27 @@ func TestTokenizeErrors(t *testing.T) {
 		wantErrStr string
 		wantErrPos Position
 	}{
-		{"okay\x00not okay", "invalid character NUL", Position{Line: 1, Column: 1}},
+		{"okay\x00not okay", "invalid character NUL", Position{Line: 1, Column: 5}},
 		{`okay /*
         stuff
-        `, "comment not terminated", Position{Line: 1, Column: 6}},
+        `, "comment not terminated", Position{Line: 3, Column: 9}},
 		{`okay "
-        " foo bar`, "literal not terminated", Position{Line: 1, Column: 6}},
-		{`"okay" "\a"`, "invalid char escape", Position{Line: 1, Column: 8}},
-		{`"okay" "\b"`, "invalid char escape", Position{Line: 1, Column: 8}},
-		{`"okay" "\f"`, "invalid char escape", Position{Line: 1, Column: 8}},
-		{`"okay" "\v"`, "invalid char escape", Position{Line: 1, Column: 8}},
-		{`"okay" "\1"`, "invalid char escape", Position{Line: 1, Column: 8}},
-		{`"okay" "\x"`, "invalid char escape", Position{Line: 1, Column: 8}},
-		{`"okay" "\x1"`, "invalid char escape", Position{Line: 1, Column: 8}},
-		{`"okay" "\ubadf"`, "invalid char escape", Position{Line: 1, Column: 8}},
-		{`"okay" "\U0000badf"`, "invalid char escape", Position{Line: 1, Column: 8}},
-		{`"okay" "\u{}"`, "invalid char escape", Position{Line: 1, Column: 8}},
-		{`"okay" "\u{0000000}"`, "invalid char escape", Position{Line: 1, Column: 8}},
-		{`"okay" "\u{z"`, "invalid char escape", Position{Line: 1, Column: 8}},
-		{`"okay" "\u{_41}"`, "invalid char escape", Position{Line: 1, Column: 8}},
-		{`"okay" "\u{0_0_0_0_0_0_0}"`, "invalid char escape", Position{Line: 1, Column: 8}},
-		{`"okay" "\u{4_1"`, "invalid char escape", Position{Line: 1, Column: 8}},
+        " foo bar`, "literal not terminated", Position{Line: 1, Column: 7}},
+		{`"okay" "\a"`, "invalid char escape", Position{Line: 1, Column: 10}},
+		{`"okay" "\b"`, "invalid char escape", Position{Line: 1, Column: 10}},
+		{`"okay" "\f"`, "invalid char escape", Position{Line: 1, Column: 10}},
+		{`"okay" "\v"`, "invalid char escape", Position{Line: 1, Column: 10}},
+		{`"okay" "\1"`, "invalid char escape", Position{Line: 1, Column: 10}},
+		{`"okay" "\x"`, "invalid char escape", Position{Line: 1, Column: 11}},
+		{`"okay" "\x1"`, "invalid char escape", Position{Line: 1, Column: 12}},
+		{`"okay" "\ubadf"`, "invalid char escape", Position{Line: 1, Column: 11}},
+		{`"okay" "\U0000badf"`, "invalid char escape", Position{Line: 1, Column: 10}},
+		{`"okay" "\u{}"`, "invalid char escape", Position{Line: 1, Column: 12}},
+		{`"okay" "\u{0000000}"`, "invalid char escape", Position{Line: 1, Column: 19}},
+		{`"okay" "\u{z"`, "invalid char escape", Position{Line: 1, Column: 12}},
+		{`"okay" "\u{_41}"`, "invalid char escape", Position{Line: 1, Column: 12}},
+		{`"okay" "\u{0_0_0_0_0_0_0}"`, "invalid char escape", Position{Line: 1, Column: 25}},
+		{`"okay" "\u{4_1"`, "invalid char escape", Position{Line: 1, Column: 15}},
 	}
 	for i, tt := range tests {
 		tt := tt
@@ -148,6 +148,49 @@ func TestTokenizeErrors(t *testing.T) {
 			testutil.Equals(t, got, nil)
 		})
 	}
+}
+
+func TestTokenizeAll(t *testing.T) {
+	t.Parallel()
+	t.Run("collects multiple errors in source order", func(t *testing.T) {
+		t.Parallel()
+		toks, errs := TokenizeAll([]byte(`permit "\a" forbid "\b"`))
+		testutil.Equals(t, len(errs), 2)
+		testutil.Equals(t, errs[0].Error(), "<input>:1:10: invalid char escape")
+		testutil.Equals(t, errs[1].Error(), "<input>:1:22: invalid char escape")
+		// tokenization continues past the errors
+		var texts []string
+		for _, tok := range toks {
+			texts = append(texts, tok.Text)
+		}
+		testutil.Equals(t, texts, []string{"permit", `"\a"`, "forbid", `"\b"`, ""})
+		// the errored string tokens are flagged
+		testutil.Equals(t, toks[1].HasError, true)
+		testutil.Equals(t, toks[3].HasError, true)
+		testutil.Equals(t, toks[0].HasError, false)
+		// the final token is EOF
+		testutil.Equals(t, toks[len(toks)-1].Type, TokenEOF)
+	})
+	t.Run("unterminated comment still terminates", func(t *testing.T) {
+		t.Parallel()
+		toks, errs := TokenizeAll([]byte("permit /* oops"))
+		testutil.Equals(t, len(errs), 1)
+		testutil.Equals(t, errs[0].Error(), "<input>:1:15: comment not terminated")
+		testutil.Equals(t, toks[len(toks)-1].Type, TokenEOF)
+	})
+	t.Run("unterminated string still terminates", func(t *testing.T) {
+		t.Parallel()
+		toks, errs := TokenizeAll([]byte("permit \"oops"))
+		testutil.Equals(t, len(errs), 1)
+		testutil.Equals(t, errs[0].Error(), "<input>:1:13: literal not terminated")
+		testutil.Equals(t, toks[len(toks)-1].Type, TokenEOF)
+	})
+	t.Run("no errors", func(t *testing.T) {
+		t.Parallel()
+		toks, errs := TokenizeAll([]byte("permit ( principal, action, resource );"))
+		testutil.Equals(t, len(errs), 0)
+		testutil.Equals(t, toks[len(toks)-1].Type, TokenEOF)
+	})
 }
 
 func TestIntTokenValues(t *testing.T) {

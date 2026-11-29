@@ -15,23 +15,12 @@ import (
 )
 
 func (p *PolicySlice) UnmarshalCedar(b []byte) error {
-	tokens, err := scanner.Tokenize(b)
-	if err != nil {
-		return err
+	policies, diags := ParsePolicies(b)
+	if len(diags) > 0 {
+		return diags
 	}
 
-	var policySet PolicySlice
-	parser := newParser(tokens)
-	for !parser.peek().IsEOF() {
-		var policy Policy
-		if err = policy.fromCedar(&parser); err != nil {
-			return err
-		}
-
-		policySet = append(policySet, &policy)
-	}
-
-	*p = policySet
+	*p = policies
 	return nil
 }
 
@@ -49,19 +38,30 @@ func NewDecoder(r io.Reader) *Decoder {
 
 func (d *Decoder) decode(p *Policy) error {
 	if d.parser == nil {
-		tokens, err := scanner.TokenizeReader(d.r)
-		if err != nil {
-			return err
-		}
-		parser := newParser(tokens)
+		tokens, scanErrs := scanner.TokenizeAllReader(d.r)
+		parser := parser{tokens: tokens, scanErrs: scanErrs}
 		d.parser = &parser
+		// scan errors anywhere in the input fail the first Decode call,
+		// matching the behavior of TokenizeReader
+		d.parser.flushAllScanErrs()
+		if len(d.parser.diags) > 0 {
+			return d.parser.diags
+		}
 	}
 
 	if d.parser.peek().IsEOF() {
 		return io.EOF
 	}
 
-	return p.fromCedar(d.parser)
+	policy, _ := d.parser.parsePolicy()
+	if len(d.parser.diags) > 0 {
+		return d.parser.diags
+	}
+
+	// parsePolicy only fails after recording a diagnostic, so policy is
+	// always non-nil here
+	*p = *policy
+	return nil
 }
 
 func (d *Decoder) Decode(p *Policy) error {
@@ -73,72 +73,42 @@ func (d *Decoder) Decode(p *Policy) error {
 }
 
 func (p *Policy) UnmarshalCedar(b []byte) error {
-	tokens, err := scanner.Tokenize(b)
-	if err != nil {
-		return err
+	tokens, scanErrs := scanner.TokenizeAll(b)
+	parser := parser{tokens: tokens, scanErrs: scanErrs}
+	policy, _ := parser.parsePolicy()
+	parser.flushAllScanErrs()
+	if len(parser.diags) > 0 {
+		return parser.diags
 	}
 
-	parser := newParser(tokens)
-	return p.fromCedar(&parser)
-}
-
-func (p *Policy) fromCedar(parser *parser) error {
-	pos := parser.peek().Pos
-	annotations, err := parser.annotations()
-	if err != nil {
-		return err
-	}
-
-	newPolicy, err := parser.effect(&annotations)
-	if err != nil {
-		return err
-	}
-	newPolicy.Position = ast.Position{Offset: pos.Offset, Line: pos.Line, Column: pos.Column}
-
-	if err = parser.exact("("); err != nil {
-		return err
-	}
-	if err = parser.principal(newPolicy); err != nil {
-		return err
-	}
-	if err = parser.exact(","); err != nil {
-		return err
-	}
-	if err = parser.action(newPolicy); err != nil {
-		return err
-	}
-	if err = parser.exact(","); err != nil {
-		return err
-	}
-	if err = parser.resource(newPolicy); err != nil {
-		return err
-	}
-	parser.skipAtMostOnce(",")
-	if err = parser.exact(")"); err != nil {
-		return err
-	}
-	if err = parser.conditions(newPolicy); err != nil {
-		return err
-	}
-	if err = parser.exact(";"); err != nil {
-		return err
-	}
-
-	*p = *(*Policy)(newPolicy)
+	// parsePolicy only fails after recording a diagnostic, so policy is
+	// always non-nil here
+	*p = *policy
 	return nil
 }
 
 type parser struct {
 	tokens []scanner.Token
 	pos    int
-}
 
-func newParser(tokens []scanner.Token) parser {
-	return parser{tokens: tokens, pos: 0}
+	// scanErrs holds errors reported by the scanner, in source order. They
+	// are converted to diagnostics as the parser's position passes them.
+	scanErrs []scanner.Error
+	scanIdx  int
+	// diags accumulates diagnostics in source order.
+	diags ParseErrors
+	// policyIdx is the 0-based index of the policy currently being parsed.
+	policyIdx int
+	// tainted records whether the current policy consumed a token that the
+	// scanner flagged with an error.
+	tainted bool
 }
 
 func (p *parser) advance() scanner.Token {
 	t := p.peek()
+	if t.HasError {
+		p.tainted = true
+	}
 	if p.pos < len(p.tokens)-1 {
 		p.pos++
 	}
@@ -164,27 +134,22 @@ func (p *parser) skipAtMostOnce(tok string) {
 	}
 }
 
+// parseError is a syntax error attributed to a specific token.
+type parseError struct {
+	tok scanner.Token
+	msg string
+}
+
+func (e *parseError) Error() string {
+	return fmt.Sprintf("parse error at %v %q: %v", e.tok.Pos, e.tok.Text, e.msg)
+}
+
 func (p *parser) errorf(s string, args ...interface{}) error {
 	var t scanner.Token
 	if p.pos < len(p.tokens) {
 		t = p.tokens[p.pos]
 	}
-	err := fmt.Errorf(s, args...)
-	return fmt.Errorf("parse error at %v %q: %w", t.Pos, t.Text, err)
-}
-
-func (p *parser) annotations() (ast.Annotations, error) {
-	var res ast.Annotations
-	var known mapset.MapSet[string]
-	for p.peek().Text == "@" {
-		p.advance()
-		err := p.annotation(&res, &known)
-		if err != nil {
-			return res, err
-		}
-	}
-	return res, nil
-
+	return &parseError{tok: t, msg: fmt.Sprintf(s, args...)}
 }
 
 func (p *parser) annotation(a *ast.Annotations, known *mapset.MapSet[string]) error {
@@ -437,29 +402,6 @@ func (p *parser) resource(policy *ast.Policy) error {
 	}
 
 	return nil
-}
-
-func (p *parser) conditions(policy *ast.Policy) error {
-	for {
-		switch p.peek().Text {
-		case "when":
-			p.advance()
-			expr, err := p.condition()
-			if err != nil {
-				return err
-			}
-			policy.When(expr)
-		case "unless":
-			p.advance()
-			expr, err := p.condition()
-			if err != nil {
-				return err
-			}
-			policy.Unless(expr)
-		default:
-			return nil
-		}
-	}
 }
 
 func (p *parser) condition() (ast.Node, error) {
