@@ -66,6 +66,28 @@ type Entity = types.Entity
 // An EntityGetter is an interface for retrieving an Entity by EntityUID.
 type EntityGetter = types.EntityGetter
 
+// An EntityGraph is a frozen set of entities, validated and made immutable by
+// LoadEntities, FreezeEntities, or EntityGraph.With. It implements
+// EntityGetter, so it can be passed directly to cedar.Authorize.
+//
+// The entities in a graph can't be modified through the graph or through the
+// data the graph was built from: graphs built from JSON own their values
+// outright, and graphs built from an EntityMap hold a copy of it. (Entity
+// attributes, tags, and parents are immutable values already.) To change a
+// graph, derive a new one with With, or edit a mutable copy from Clone and
+// freeze it again.
+type EntityGraph = types.EntityGraph
+
+// An EntityLoadError describes a single problem found while loading entities.
+// Path locates the offending value: a JSON path such as `$[2].attrs.created`
+// for LoadEntities, or the string form of an entity's UID for FreezeEntities
+// and EntityGraph.With.
+type EntityLoadError = types.EntityLoadError
+
+// EntityLoadErrors lists the problems found while loading entities, in
+// document order for LoadEntities and in UID order for FreezeEntities.
+type EntityLoadErrors = types.EntityLoadErrors
+
 // An EntityMap is a collection of all the entities that are needed to evaluate
 // authorization requests.  The key is an EntityUID which uniquely identifies
 // the Entity (it must be the same as the UID within the Entity itself.)
@@ -154,6 +176,38 @@ const (
 	True  = types.True
 	False = types.False
 )
+
+// FreezeEntities validates entities and returns them as a frozen EntityGraph.
+// Every parent of every entity must be in the set; each missing reference is
+// reported as a recoverable ErrMissingEntityReference error whose Path is the
+// referring entity's UID. The graph holds a copy of the map, so later changes
+// to entities don't affect it.
+func FreezeEntities(entities EntityMap) (*EntityGraph, EntityLoadErrors) {
+	return types.FreezeEntities(entities)
+}
+
+// LoadEntities parses a JSON array of entities into a frozen EntityGraph,
+// validating as it parses. It accepts exactly the documents that
+// EntityMap.UnmarshalJSON accepts (including null, meaning an empty set) and
+// applies the same JSON shape and case rules, but instead of failing on the
+// first problem it collects every problem it can find:
+//
+//   - Duplicate object member names, unknown entity types, unknown extension
+//     functions, and values that don't parse (such as bad datetimes) are
+//     reported with a JSON path, and the entity containing them is left out
+//     of the graph.
+//   - An entity whose parents aren't all in the set stays in the graph and is
+//     reported as a recoverable ErrMissingEntityReference error, so a partial
+//     set can be completed with EntityGraph.With instead of being discarded.
+//
+// The returned graph is nil only when the JSON itself couldn't be parsed or
+// isn't an array of entities. Otherwise the graph holds every entity that
+// loaded cleanly, and errs lists everything that went wrong; if errs is
+// non-empty, the graph is partial. Authorization results for a graph that
+// loaded without errors are the same as for the equivalent EntityMap.
+func LoadEntities(b []byte) (*EntityGraph, EntityLoadErrors) {
+	return types.LoadEntities(b)
+}
 
 // NewAnnotationKey returns the AnnotationKey named by s, or an error if s isn't
 // a single Cedar identifier. Unlike most identifiers in Cedar, annotation keys

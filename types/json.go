@@ -24,6 +24,15 @@ type extn struct {
 	Arg string `json:"arg"`
 }
 
+// extensionParsers maps "__extn" function names to the parsers for their
+// string arguments.
+var extensionParsers = map[string]func(string) (Value, error){
+	"ip":       func(s string) (Value, error) { return ParseIPAddr(s) },
+	"decimal":  func(s string) (Value, error) { return ParseDecimal(s) },
+	"datetime": func(s string) (Value, error) { return ParseDatetime(s) },
+	"duration": func(s string) (Value, error) { return ParseDuration(s) },
+}
+
 type extValueJSON struct {
 	Extn *extn `json:"__extn,omitempty"`
 }
@@ -191,13 +200,7 @@ func coerceValueToExtensionFunction(v Value) (Value, bool, error) {
 
 	// At this point, we treat the Record as an extension function and validate
 	// its values
-	parsers := map[string]func(string) (Value, error){
-		"ip":       func(s string) (Value, error) { return ParseIPAddr(s) },
-		"decimal":  func(s string) (Value, error) { return ParseDecimal(s) },
-		"datetime": func(s string) (Value, error) { return ParseDatetime(s) },
-		"duration": func(s string) (Value, error) { return ParseDuration(s) },
-	}
-	parse, ok := parsers[string(fn)]
+	parse, ok := extensionParsers[string(fn)]
 	if !ok {
 		return nil, false, errJSONInvalidExtn
 	}

@@ -3,8 +3,6 @@ package types
 import (
 	"fmt"
 	"maps"
-	"slices"
-	"strings"
 
 	"github.com/go-json-experiment/json"
 )
@@ -22,11 +20,7 @@ var _ EntityGetter = EntityMap{}
 type EntityMap map[EntityUID]Entity
 
 func (e EntityMap) MarshalJSON() ([]byte, error) {
-	s := slices.Collect(maps.Values(e))
-	slices.SortFunc(s, func(a, b Entity) int {
-		return strings.Compare(a.UID.String(), b.UID.String())
-	})
-	return json.Marshal(s)
+	return json.Marshal(sortedEntities(e))
 }
 
 // UnmarshalJSON parses an EntityMap from a JSON array of entities. As in Rust
